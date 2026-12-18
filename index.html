@@ -463,11 +463,11 @@ $("sheet").addEventListener("click",function(e){
      종료 추천을 누르면 유튜브 앱으로 넘어가기 때문이다.
    - youtube-nocookie 임베드 + IFrame API, controls:0, iframe은 pointer-events:none,
      그 위를 우리 오버레이가 덮어 모든 탭을 우리가 받는다. 유튜브로 넘어갈 길이 없다.
-   - 우리 재생 목록 전체를 유튜브 재생목록으로 넘긴다(loadPlaylist / playlist 파라미터).
-     곡이 끝나면 유튜브 자체 다음 곡도 우리 목록 순서이고, ENDED에서도 한 번 더 확인해
-     우리 다음 곡으로 넘긴다. 추천 영상이 나올 자리가 없다.
-   - API는 페이지 열릴 때 미리 불러오고 플레이어도 미리 만들어 둔다. 카드 탭(사용자
-     제스처) 안에서 바로 loadPlaylist+playVideo를 호출해야 아이폰에서 소리와 함께 재생된다. */
+   - 한 번에 한 곡만 loadVideoById로 올린다. 목록 전체를 playlist로 넘기면 초기 로딩과
+     전환이 느려지고 이중 로딩이 생기므로, 곡이 끝나면(ENDED) 우리 목록의 다음 곡을
+     직접 올린다. 추천 영상이 나올 자리가 없다.
+   - API는 페이지 열릴 때 미리 불러오고, 아이폰 사파리는 플레이어도 미리 만들어 둔다.
+     카드 탭(사용자 제스처) 안에서 바로 재생을 걸어야 소리와 함께 재생된다. */
 var ytPlayer=null,apiReady=false,apiLoading=false,apiRetries=0,apiTimer=null;
 var playerReady=false,playerCreating=false,pendingStart=false;
 var queue=[],qIndex=0,repeatMode="off",speedIdx=1,ccOn=false;
@@ -480,6 +480,7 @@ function queueIds(){return queue.map(function(s){return s.videoId;});}
 function queueKey(){return queueIds().join(",");}
 function showPlayerNote(m){$("pNote").textContent=m;}
 function playerState(){try{return ytPlayer?ytPlayer.getPlayerState():-1;}catch(e){return -1;}}
+function playerVideoId(){try{var vd=ytPlayer&&ytPlayer.getVideoData?ytPlayer.getVideoData():null;return (vd&&vd.video_id)||"";}catch(e){return "";}}
 function isPlaying(){return playerState()===1;}
 
 /* ----- API 로드 (실패하면 스크립트를 다시 넣어 재시도, 기본 플레이어로는 안 감) ----- */
@@ -505,10 +506,10 @@ function onApiReady(){
  apiReady=true;apiLoading=false;clearTimeout(apiTimer);
  createPlayer();
 }
-/* 크롬(데스크톱·안드로이드)은 숨겨진 상태로 만들어 둔 iframe의 소리 재생을 막을 수 있어,
-   플레이어는 재생 화면이 열린 뒤(보이는 상태)에 만든다. 아이폰 사파리는 카드 탭 순간
-   바로 재생을 걸어야 소리가 나므로 기존처럼 미리 만들어 둔다. */
-var IS_CHROME=/Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent)&&!/CriOS|EdgiOS/.test(navigator.userAgent);
+/* 크롬(데스크톱·안드로이드)과 아이폰 크롬(CriOS)·엣지(EdgiOS)는 숨겨진 상태로 만들어 둔
+   iframe의 소리 재생을 막을 수 있어, 플레이어는 재생 화면이 열린 뒤(보이는 상태)에 만든다.
+   아이폰 사파리는 카드 탭 순간 바로 재생을 걸어야 소리가 나므로 기존처럼 미리 만들어 둔다. */
+var IS_CHROME=/Chrome\/|Chromium\/|Edg\/|CriOS|EdgiOS/.test(navigator.userAgent);
 function createPlayer(){
  if(ytPlayer||playerCreating||!apiReady)return;
  if(IS_CHROME&&!$("player").classList.contains("open"))return;
@@ -517,9 +518,7 @@ function createPlayer(){
  if(!first){playerCreating=false;return;}
  var vars={autoplay:(pendingStart&&wantPlay)?1:0,controls:0,rel:0,playsinline:1,
   modestbranding:1,iv_load_policy:3,disablekb:1,fs:0,enablejsapi:1};
- /* 큐가 정해진 상태에서 만들면 남은 곡들을 playlist 파라미터로도 넘긴다.
-    유튜브 자체 다음 곡 순서까지 우리 목록을 따르게 하기 위해서다. */
- if(queue.length>qIndex+1)vars.playlist=queueIds().slice(qIndex+1).join(",");
+ /* playlist 파라미터는 넘기지 않는다. 첫 곡 하나만 즉시 올라와 빠르게 시작한다. */
  /* 유튜브는 임베드 페이지의 Referer를 요구한다. 없으면 크롬에서 Error 153으로
     재생이 막히므로, API가 iframe을 만들기 전에 referrerpolicy를 직접 붙인
     iframe을 만들어 넘긴다(iframe 속성이 페이지 정책보다 우선한다).
@@ -533,10 +532,21 @@ function createPlayer(){
   ytPlayer=new YT.Player("ytFrame",{
    events:{
     onReady:function(){
-     playerReady=true;playerCreating=false;loadedKey="";ccFor="";
+     playerReady=true;playerCreating=false;ccFor="";
+     loadedKey="init:"+first.videoId;
      applySpeedCC();
      if(pendingStart&&wantPlay&&$("player").classList.contains("open")){
-      pendingStart=false;playQueueAt(qIndex,0);
+      pendingStart=false;
+      var cs=curSong();
+      /* iframe src에 이미 이 곡이 올라가 있으면 다시 loadVideoById를 부르지 않고
+         재생만 건다(이중 로딩 방지). 곡이 다르면 그 곡만 새로 올린다. */
+      if(cs&&(loadedKey==="init:"+cs.videoId||playerVideoId()===cs.videoId)){
+       loadedKey="video:"+cs.videoId;
+       try{if(wantPlay)ytPlayer.playVideo();}catch(e){}
+       armStuck();
+      }else{
+       playQueueAt(qIndex,0);
+      }
      }
      updateOverlay();syncPlayBtn();
     },
@@ -578,6 +588,7 @@ function showCover(mode,nextSong){
 }
 function showRetry(msg){
  if(!$("player").classList.contains("open"))return;
+ clearTimeout(stuckTimer);
  showCover("retry");showPlayerNote(msg||"다시 시도 버튼을 눌러 주세요");syncPlayBtn();
 }
 function updateOverlay(){
@@ -585,6 +596,9 @@ function updateOverlay(){
  var st=playerState(),song=curSong();
  if(st===1){showCover("hidden");return;}
  if(st===3&&song&&startedKey===song.key+"@"+qIndex){showCover("hidden");return;}
+ /* 오류 안내(다시 시도·유튜브에서 보기)가 떠 있으면 상태 변화로 덮지 않는다 */
+ if($("retryActions").style.display!=="none")return;
+ /* CUED(5)·PAUSED(2)는 큰 ▶ 버튼을 띄워 사용자가 누르면 바로 playVideo가 걸리게 한다 */
  if(!playerReady||st===3||st===-1)showCover("loading");
  else showCover("play");
 }
@@ -612,22 +626,20 @@ function startPlayback(index){
  else loadYT();
  armStuck();
 }
-/* 우리 목록 전체를 유튜브 재생목록으로 넘겨 재생한다. */
+/* 무거운 재생목록(loadPlaylist) 대신 선택한 한 곡만 loadVideoById로 빠르게 올린다.
+   곡이 끝나면 onEnded가 우리 목록의 다음 곡을 직접 올린다. */
 function playQueueAt(index,startSeconds){
  var song=queue[index];if(!song||!ytPlayer)return;
  qIndex=index;
+ var vk="video:"+song.videoId,sec=startSeconds||0;
  try{
-  if(repeatMode==="one"){
-   ytPlayer.loadVideoById({videoId:song.videoId,startSeconds:startSeconds||0});
-   loadedKey="one:"+song.videoId;
-  }else if(loadedKey===queueKey()&&!startSeconds){
-   ytPlayer.playVideoAt(index); /* 이미 우리 재생목록이 올라가 있으면 그 안에서 이동 */
+  if((loadedKey===vk||loadedKey==="init:"+song.videoId||playerVideoId()===song.videoId)&&!sec){
+   loadedKey=vk; /* 이미 이 곡이 올라가 있으면 다시 로드하지 않고 재생만 */
+   if(wantPlay)ytPlayer.playVideo();
   }else{
-   ytPlayer.loadPlaylist(queueIds(),index,startSeconds||0);
-   loadedKey=queueKey();
+   ytPlayer.loadVideoById({videoId:song.videoId,startSeconds:sec});
+   loadedKey=vk;
   }
-  try{ytPlayer.setLoop(repeatMode==="all");}catch(e){}
-  if(wantPlay)ytPlayer.playVideo();
  }catch(e){showRetry("재생이 안 되고 있어요. 다시 시도해 주세요.");return;}
  armStuck();
 }
@@ -637,12 +649,13 @@ function armStuck(){
   if(finished||!wantPlay||!$("player").classList.contains("open"))return;
   var st=playerState();
   if(st===1)return;
-  if(st===3){var d=0;try{d=ytPlayer?ytPlayer.getDuration()||0:0;}catch(e){}
-   if(d>0){armStuck();return;}}
+  /* 버퍼링 중에는 덮개로 가리지 말고 좀 더 기다린다(느린 망·모바일 대비) */
+  if(st===3){armStuck();return;}
+  if($("retryActions").style.display!=="none")return;
   if(playerReady){showCover("play");showPlayerNote("큰 재생 버튼을 눌러 주세요");}
   else showRetry("재생 준비가 안 됐어요. 다시 시도해 주세요.");
   syncPlayBtn();
- },5000);
+ },8000);
 }
 function applySpeedCC(){
  if(!ytPlayer||!playerReady)return;
@@ -659,11 +672,10 @@ function applySpeedCC(){
 function syncIndexFromPlayer(){
  if(repeatMode==="one"||!ytPlayer)return;
  try{
-  var idx=ytPlayer.getPlaylistIndex();
   var vd=ytPlayer.getVideoData?ytPlayer.getVideoData():null;
-  if(typeof idx==="number"&&idx>=0&&idx<queue.length&&idx!==qIndex
-     &&vd&&queue[idx].videoId===vd.video_id){
-   qIndex=idx;recordedFor=-1;startedKey="";syncPlayerUI();
+  if(vd&&vd.video_id&&curSong()&&vd.video_id!==curSong().videoId){
+   for(var i=0;i<queue.length;i++)if(queue[i].videoId===vd.video_id){
+    qIndex=i;recordedFor=-1;startedKey="";syncPlayerUI();break;}
   }
  }catch(e){}
 }
@@ -678,8 +690,8 @@ function onState(ev){
   else showPlayerNote("영상을 누르면 일시정지돼요");
   recordHistory();applySpeedCC();
  }
- else if(ev.data===S.ENDED){onEnded();}
- else if(ev.data===S.PAUSED){if(wantPlay)showPlayerNote("큰 재생 버튼을 눌러 주세요");}
+ else if(ev.data===S.ENDED){if($("retryActions").style.display==="none")onEnded();}
+ else if(ev.data===S.PAUSED){if(wantPlay&&$("retryActions").style.display==="none")showPlayerNote("큰 재생 버튼을 눌러 주세요");}
  updateOverlay();syncPlayBtn();
 }
 function recordHistory(){
@@ -687,8 +699,8 @@ function recordHistory(){
  var p=profile();p.history.unshift({key:curSong().key,title:curSong().title,at:Date.now()});
  p.history=p.history.slice(0,300);save();
 }
-/* 곡 종료: 유튜브 재생목록이 우리 다음 곡으로 스스로 넘어가는 게 기본이고,
-   혹시 안 넘어가면 여기서 우리 목록의 다음 곡으로 직접 넘긴다. */
+/* 곡 종료: 한 곡만 올려 두므로 여기서 우리 목록의 다음 곡을 바로 올린다.
+   한 곡 반복은 같은 곡을 처음부터 다시 재생, 전체 반복은 마지막 곡 뒤 첫 곡으로 간다. */
 function onEnded(){
  var song=curSong();if(!song||finished)return;
  var guard=song.key+"@"+qIndex+"@"+Math.floor(Date.now()/3000);
@@ -697,44 +709,39 @@ function onEnded(){
  if(repeatMode==="one"){wantPlay=true;
   try{ytPlayer.seekTo(0,true);ytPlayer.playVideo();}catch(e){}
   armStuck();return;}
- if(qIndex<queue.length-1){
-  showCover("next",queue[qIndex+1]);
-  showPlayerNote("다음 곡으로 넘어가요");
-  clearTimeout(endedTimer);
-  endedTimer=setTimeout(function(){
-   if(finished||!wantPlay)return;
-   syncIndexFromPlayer();
-   var st=playerState();
-   if(st===1||st===3)return; /* 재생목록이 이미 우리 다음 곡으로 넘어감 */
-   goTo(qIndex+1);
-  },1600);
- }
- else if(repeatMode==="all"&&queue.length){
-  showCover("next",queue[0]);
-  clearTimeout(endedTimer);
-  endedTimer=setTimeout(function(){
-   if(finished||!wantPlay)return;
-   var st=playerState();
-   if(st===1||st===3){syncIndexFromPlayer();return;}
-   goTo(0);
-  },1600);
- }
+ if(qIndex<queue.length-1)goTo(qIndex+1);
+ else if(repeatMode==="all"&&queue.length)goTo(0);
  else showFinished();
 }
 function onPlayerError(ev){
+ var code=ev&&ev.data;
  /* 153은 페이지 정보(Referer)가 가려져 유튜브가 재생을 막은 경우라 곡을 바꿔도 소용없다.
     다음 곡으로 넘기지 말고, 브라우저 설정을 확인할 수 있게 안내한다. */
- if(ev&&ev.data===153){
+ if(code===153){
   if(location.protocol==="file:")showRetry("로컬 파일(file://)에서는 유튜브가 인앱 재생을 막아요. 유튜브에서 바로 보거나 https:// 웹에 올려 주세요.");
   else showRetry("브라우저 설정 때문에 재생이 막혔어요. 광고 차단 확장 프로그램을 끄고 다시 시도해 주세요.");
   return;
+ }
+ /* 101·150은 업로더가 '퍼가기 금지'로 막아 둔 곡이다. 다음 곡이 있으면 넘기고,
+    마지막 곡이거나 막힌 곡이 이어지면 '유튜브에서 바로 보기' 버튼을 보여 준다. */
+ if(code===101||code===150){
+  errorStreak++;
+  var blockedMsg="이 곡은 유튜브에서 외부 재생을 막아 두었어요";
+  notice(blockedMsg);
+  var hasNext=(qIndex<queue.length-1)||(repeatMode==="all"&&queue.length>1);
+  if(hasNext&&errorStreak<Math.min(queue.length,5)){
+   clearTimeout(endedTimer);
+   setTimeout(function(){if(!finished&&wantPlay)goTo(qIndex<queue.length-1?qIndex+1:0);},600);
+   return;
+  }
+  showRetry(blockedMsg);return;
  }
  errorStreak++;
  if(errorStreak>=Math.min(queue.length,5)){
   showFinished("재생할 수 없는 곡이 이어졌어요","인터넷을 확인하고 다시 눌러 주세요");return;}
  notice("이 곡은 재생이 안 돼서 다음 곡으로 넘어가요");
  if(qIndex<queue.length-1)goTo(qIndex+1);
- else if(repeatMode==="all")goTo(0);
+ else if(repeatMode==="all"&&queue.length>1)goTo(0);
  else showFinished();
 }
 function goTo(index){
@@ -768,8 +775,16 @@ function togglePlay(){
  if(isPlaying()){wantPlay=false;clearTimeout(stuckTimer);
   try{ytPlayer.pauseVideo();}catch(e){}}
  else{wantPlay=true;
-  if(loadedKey!==queueKey()&&repeatMode!=="one")playQueueAt(qIndex,0);
-  else{try{ytPlayer.playVideo();}catch(e){showRetry();return;}armStuck();}}
+  var ts=curSong(),tvk=ts?"video:"+ts.videoId:"";
+  var tloaded=!!ts&&(loadedKey===tvk||loadedKey==="init:"+ts.videoId||playerVideoId()===ts.videoId);
+  if(!tloaded){playQueueAt(qIndex,0);}
+  else{
+   /* CUED(5)·PAUSED(2)로 멈춰 있어도 이 클릭(사용자 제스처) 안에서 바로 playVideo */
+   loadedKey=tvk;
+   showPlayerNote("재생 준비 중이에요…");
+   try{ytPlayer.playVideo();}catch(e){showRetry();return;}
+   armStuck();
+  }}
  setTimeout(function(){updateOverlay();syncPlayBtn();},350);
 }
 function fmt(sec){if(!isFinite(sec)||sec<0)sec=0;sec=Math.floor(sec);
@@ -804,38 +819,15 @@ $("btnShuffle").onclick=function(){
  var head=queue.slice(0,qIndex+1),tail=shuffleArr(queue.slice(qIndex+1));
  queue=head.concat(tail);syncPlayerUI();
  notice("남은 곡을 우리 목록 안에서 섞었어요");
- /* 유튜브 재생목록도 섞인 순서로 다시 올려, 곡이 끝난 뒤에도 섞인 순서대로 나온다 */
- if(playerReady&&ytPlayer&&repeatMode!=="one"){
-  var t=0;try{t=ytPlayer.getCurrentTime()||0;}catch(e){}
-  loadedKey="";
-  try{
-   if(wantPlay)ytPlayer.loadPlaylist(queueIds(),qIndex,t);
-   else ytPlayer.cuePlaylist(queueIds(),qIndex,t);
-   loadedKey=queueKey();
-   try{ytPlayer.setLoop(repeatMode==="all");}catch(e){}
-  }catch(e){}
-  if(wantPlay)armStuck();
- }};
+ /* 한 곡씩 올리는 방식이라 지금 재생 중인 곡은 그대로 두고, 다음 곡부터 섞인 순서를 따른다 */
+};
 $("btnRepeat").onclick=function(){
  repeatMode=repeatMode==="off"?"all":repeatMode==="all"?"one":"off";
  $("repeatLab").textContent=repeatMode==="off"?"끔":repeatMode==="all"?"전체":"한 곡";
  $("btnRepeat").classList.toggle("on",repeatMode!=="off");
  notice(repeatMode==="off"?"반복을 껐어요":repeatMode==="all"?"전체 반복이에요":"한 곡 반복이에요");
- if(playerReady&&ytPlayer){
-  var t=0;try{t=ytPlayer.getCurrentTime()||0;}catch(e){}
-  try{
-   if(repeatMode==="one"){
-    ytPlayer.loadVideoById({videoId:curSong().videoId,startSeconds:t});
-    loadedKey="one:"+curSong().videoId;
-   }else if(loadedKey.indexOf("one:")===0){
-    if(wantPlay)ytPlayer.loadPlaylist(queueIds(),qIndex,t);
-    else ytPlayer.cuePlaylist(queueIds(),qIndex,t);
-    loadedKey=queueKey();
-   }
-   ytPlayer.setLoop(repeatMode==="all");
-  }catch(e){}
-  if(wantPlay)armStuck();
- }};
+ /* 한 곡씩 올리는 방식이라 반복 설정은 onEnded에서 처리한다(재로딩 필요 없음) */
+};
 $("btnSpeed").onclick=function(){
  speedIdx=(speedIdx+1)%SPEEDS.length;
  $("btnSpeed").firstChild.textContent=SPEEDS[speedIdx]+"×";
