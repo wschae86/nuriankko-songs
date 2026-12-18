@@ -708,7 +708,8 @@ function onState(ev){
   recordHistory();applySpeedCC();
  }
  else if(ev.data===S.ENDED){if($("retryActions").style.display==="none")onEnded();}
- else if(ev.data===S.PAUSED){if(wantPlay){wantPlay=false;showPlayerNote("▶ 버튼을 누르면 이어서 재생돼요");}}
+ /* PAUSED는 곡 전환(loadVideoById) 중에도 잠깐 올 수 있어 wantPlay를 바꾸지 않는다.
+    유튜브 플레이어의 자체 ▶/⏸ 버튼으로 멈추거나 이어 틀어도 다음 PLAYING에서 정상 복귀한다. */
  updateOverlay();syncPlayBtn();
 }
 function recordHistory(){
