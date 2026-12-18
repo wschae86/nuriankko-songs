@@ -474,7 +474,7 @@ var queue=[],qIndex=0,repeatMode="off",speedIdx=1,ccOn=false;
 var SPEEDS=[0.75,1,1.25];
 var wantPlay=false,loadedKey="",ccFor="";
 var recordedFor=-1,errorStreak=0,lastEndedKey="",autoOffTimer=null,progressTimer=null;
-var finished=false,timeUp=false,stuckTimer=null,endedTimer=null,startedKey="";
+var finished=false,timeUp=false,stuckTimer=null,lastStuckCur=0,endedTimer=null,startedKey="";
 function curSong(){return queue[qIndex];}
 function queueIds(){return queue.map(function(s){return s.videoId;});}
 function queueKey(){return queueIds().join(",");}
@@ -543,7 +543,7 @@ function createPlayer(){
       if(cs&&(loadedKey==="init:"+cs.videoId||playerVideoId()===cs.videoId)){
        loadedKey="video:"+cs.videoId;
        try{if(wantPlay)ytPlayer.playVideo();}catch(e){}
-       armStuck();
+       lastStuckCur=0;armStuck();
       }else{
        playQueueAt(qIndex,0);
       }
@@ -641,7 +641,7 @@ function playQueueAt(index,startSeconds){
    loadedKey=vk;
   }
  }catch(e){showRetry("재생이 안 되고 있어요. 다시 시도해 주세요.");return;}
- armStuck();
+ lastStuckCur=0;armStuck();
 }
 function armStuck(){
  clearTimeout(stuckTimer);
@@ -651,6 +651,12 @@ function armStuck(){
   if(st===1)return;
   /* 버퍼링 중에는 덮개로 가리지 말고 좀 더 기다린다(느린 망·모바일 대비) */
   if(st===3){armStuck();return;}
+  /* 광고 재생 중에는 상태가 -1로 오는데, 재생 시간이 흐르고 있으면 곧 본 영상이 시작되므로
+     기다린다. 재생 시간이 멈춰 있으면 큰 재생 버튼을 띄운다. */
+  if(st===-1){
+   var pt=0;try{pt=ytPlayer?ytPlayer.getCurrentTime()||0:0;}catch(e){}
+   if(pt>0&&pt!==lastStuckCur){lastStuckCur=pt;armStuck();return;}
+  }
   if($("retryActions").style.display!=="none")return;
   if(playerReady){showCover("play");showPlayerNote("큰 재생 버튼을 눌러 주세요");}
   else showRetry("재생 준비가 안 됐어요. 다시 시도해 주세요.");
@@ -731,7 +737,8 @@ function onPlayerError(ev){
   var hasNext=(qIndex<queue.length-1)||(repeatMode==="all"&&queue.length>1);
   if(hasNext&&errorStreak<Math.min(queue.length,5)){
    clearTimeout(endedTimer);
-   setTimeout(function(){if(!finished&&wantPlay)goTo(qIndex<queue.length-1?qIndex+1:0);},600);
+   var nextIdx=qIndex<queue.length-1?qIndex+1:0;
+   setTimeout(function(){if(!finished&&wantPlay)goTo(nextIdx);},600);
    return;
   }
   showRetry(blockedMsg);return;
@@ -783,7 +790,7 @@ function togglePlay(){
    loadedKey=tvk;
    showPlayerNote("재생 준비 중이에요…");
    try{ytPlayer.playVideo();}catch(e){showRetry();return;}
-   armStuck();
+   lastStuckCur=0;armStuck();
   }}
  setTimeout(function(){updateOverlay();syncPlayBtn();},350);
 }
